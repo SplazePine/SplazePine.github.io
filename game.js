@@ -2,7 +2,7 @@
 // hero, imps, shamblers, slash, gems, bolts, sigils, floor, and the 12-frame strips.
 import {
   createEngine, clamp, dist, norm,
-  clearFrame, drawTiledFloor, drawSprite, drawRect,
+  clearFrame, drawSprite, drawRect,
   drawStrokeRect, drawEllipseStroke, drawArcStroke, nameTag, loadAssets,
   createRoleController, drawTelegraphs,
   createChoreographyDirector,
@@ -16,10 +16,12 @@ import {
   createSceneManager, createSave, createToasts,
   ITEM, renderDom, createDirty,
   clipTotal, clipPos, frameAt,
+  createSurvivorsMap,
 } from "./vendor/newmann.js";
 
-const VIEW_W = 960, VIEW_H = 540, WORLD = 2200, SEED = 42;
+const VIEW_W = 960, VIEW_H = 540, SEED = 42;
 const HEADLESS = typeof globalThis.__NEWMANN_LEGACY_CALLS__ === "object" && globalThis.__NEWMANN_LEGACY_CALLS__ !== null;
+const map = createSurvivorsMap({ preset: "classic-dungeon", seed: SEED });
 
 const E = createEngine({
   canvas: "c", seed: SEED, viewW: VIEW_W, viewH: VIEW_H, debug: false, lighting: false,
@@ -40,7 +42,7 @@ const E = createEngine({
     "snd gem sine f 740 a 0.008 d 0.16 v 0.22",
     "snd hurt square f 110 a 0.01 d 0.14 v 0.25",
   ].join("\n"),
-  camera: { mode: "free", x: WORLD / 2, y: WORLD / 2, bounds: { x: 0, y: 0, w: WORLD, h: WORLD } },
+  camera: { mode: "free", x: map.start.x, y: map.start.y, bounds: { x: 0, y: 0, w: map.width, h: map.height } },
 });
 const { ctx, input, camera: cam, fx, loop } = E;
 const scenes = createSceneManager({ transition: 0, lock: 0, width: VIEW_W, height: VIEW_H });
@@ -172,7 +174,7 @@ const choreoOwned = new Set();
 const deadIds = [];
 const bolts = [];
 const gems = [];
-const hero = { x: WORLD / 2, y: WORLD / 2, facing: 1, vx: 0, vy: 0 };
+const hero = { x: map.start.x, y: map.start.y, facing: 1, vx: 0, vy: 0 };
 const heroBody = {
   get x() { return hero.x; },
   get y() { return hero.y; },
@@ -253,8 +255,8 @@ function reset() {
   prog.hydrate(prog0);
   weapons.hydrate(weapons0);
   swarm.hydrate(swarm0);
-  hero.x = WORLD / 2;
-  hero.y = WORLD / 2;
+  hero.x = map.start.x;
+  hero.y = map.start.y;
   hero.facing = 1;
   hero.vx = 0;
   hero.vy = 0;
@@ -290,7 +292,23 @@ function held(action, codes) {
 }
 function pressed(action) { return !!(input && input.pressed(action)); }
 function bounds(x, y, pad) {
-  return { x: clamp(x, pad, WORLD - pad), y: clamp(y, pad, WORLD - pad) };
+  return { x: clamp(x, pad, map.width - pad), y: clamp(y, pad, map.height - pad) };
+}
+function onFloor(x, y, radius) {
+  const box = bounds(x, y, radius);
+  const hit = map.resolveCircleCollision(box.x, box.y, radius);
+  return { x: hit.x, y: hit.y };
+}
+function spawnPoint(x, y, radius, offscreen) {
+  const spot = map.resolveSpawnPoint(x, y, {
+    minClearance: Math.max(26, radius || 26),
+    playerX: hero.x,
+    playerY: hero.y,
+    minPlayerDist: offscreen ? 140 : 0,
+    avoidViewport: !!offscreen,
+    viewport: { x: cam.x - VIEW_W / 2, y: cam.y - VIEW_H / 2, w: VIEW_W, h: VIEW_H },
+  });
+  return spot.ok ? { x: spot.x, y: spot.y } : null;
 }
 function mods() {
   const s = prog.stats();
@@ -321,15 +339,19 @@ function roleRadius(actor) { return actor.role === "bruiser" || actor.role === "
 function activeRoles() { return roles.alive().map((a) => ({ role: a.role, id: a.id })); }
 function kindOf(role) { return role === "bruiser" || role === "miniboss" ? "shambler" : "imp"; }
 
-function spawnAdmitted(role, x, y, id) {
+function spawnAdmitted(role, x, y, id, offscreen) {
   const active = activeRoles();
   const gate = swarm.canSpawn(role, active);
-  swarm.admit(role, active);
   if (!gate.ok) {
     E.events.emit("swarm-refuse", { role, reason: gate.reason });
     return null;
   }
-  const p = bounds(x, y, 48);
+  const p = spawnPoint(x, y, 28, offscreen);
+  if (!p) {
+    E.events.emit("swarm-refuse", { role, reason: "wall" });
+    return null;
+  }
+  swarm.admit(role, active);
   const ring = prog.pacingNow().ringIndex || 0;
   const stats = role === "bruiser" || role === "miniboss"
     ? { hp: 28 + ring * 6, contactDamage: 14, speed: 46 }
@@ -395,7 +417,7 @@ function onChoreo(events, phase) {
     } else if (phase === "steer" && e.type === "steer") {
       const a = roles.get(e.enemyId);
       if (a && !a.dead) {
-        const p = bounds(e.x, e.y, roleRadius(a));
+        const p = onFloor(e.x, e.y, roleRadius(a));
         a.setPosition(p.x, p.y);
       }
     }
@@ -709,7 +731,7 @@ function step(dt) {
   const n = norm(mx, my);
   hero.vx *= Math.exp(-8 * dt);
   hero.vy *= Math.exp(-8 * dt);
-  const pos = bounds(hero.x + (n.x * pace + hero.vx) * dt, hero.y + (n.y * pace + hero.vy) * dt, 36);
+  const pos = onFloor(hero.x + (n.x * pace + hero.vx) * dt, hero.y + (n.y * pace + hero.vy) * dt, 28);
   hero.x = pos.x;
   hero.y = pos.y;
   state.hero.x = hero.x;
@@ -764,7 +786,7 @@ function step(dt) {
       b.pierce -= 1;
       if (b.pierce < 0) b.life = 0;
     }
-    if (b.life <= 0 || b.x < 0 || b.y < 0 || b.x > WORLD || b.y > WORLD) {
+    if (b.life <= 0 || b.x < 0 || b.y < 0 || b.x > map.width || b.y > map.height) {
       E.hits.remove(b);
       bolts.splice(i, 1);
     }
@@ -777,6 +799,7 @@ function step(dt) {
     ringIndex: swarm.ringIndex,
   });
   onChoreo(beat.events, "spawn");
+  map.updateFlowField(hero.x, hero.y);
   const roleEvents = roles.step(dt, { player: { x: hero.x, y: hero.y } });
   for (const e of roleEvents) {
     if (e.type === "attack-commit" && e.shape && e.shape.kind === "circle") {
@@ -785,10 +808,8 @@ function step(dt) {
   }
   onChoreo(beat.events, "steer");
   for (const a of roles.alive()) {
-    if (!choreoOwned.has(a.id)) {
-      const p = bounds(a.x, a.y, roleRadius(a));
-      a.setPosition(p.x, p.y);
-    }
+    const p = onFloor(a.x, a.y, roleRadius(a));
+    a.setPosition(p.x, p.y);
     grid.update(a.id, a.x, a.y, roleRadius(a), "enemy");
   }
   grid.update("hero", hero.x, hero.y, 28, "hero");
@@ -828,9 +849,9 @@ function step(dt) {
       const batch = swarm.planSpawnBatch(activeRoles(), undefined, 2);
       batch.spawns.forEach((role, i) => {
         const edge = (nextEnemy + i) % 4;
-        const along = 80 + ((nextEnemy * 113 + i * 40) % (WORLD - 160));
-        const pos = edge === 0 ? { x: along, y: 50 } : edge === 1 ? { x: WORLD - 50, y: along } : edge === 2 ? { x: along, y: WORLD - 50 } : { x: 50, y: along };
-        spawnAdmitted(role, pos.x, pos.y);
+        const along = 80 + ((nextEnemy * 113 + i * 40) % (map.width - 160));
+        const pos = edge === 0 ? { x: along, y: 50 } : edge === 1 ? { x: map.width - 50, y: along } : edge === 2 ? { x: along, y: map.height - 50 } : { x: 50, y: along };
+        spawnAdmitted(role, pos.x, pos.y, undefined, true);
       });
     }
   }
@@ -863,13 +884,17 @@ function feet(img, x, y, w, h, flip) {
 }
 function render() {
   const shake = fx.offset();
-  const camX = clamp(cam.x - VIEW_W / 2 + shake.x, 0, Math.max(0, WORLD - VIEW_W));
-  const camY = clamp(cam.y - VIEW_H / 2 + shake.y, 0, Math.max(0, WORLD - VIEW_H));
+  const camX = clamp(cam.x - VIEW_W / 2 + shake.x, 0, Math.max(0, map.width - VIEW_W));
+  const camY = clamp(cam.y - VIEW_H / 2 + shake.y, 0, Math.max(0, map.height - VIEW_H));
   clearFrame(ctx, VIEW_W, VIEW_H, "#14060a");
   ctx.save();
   ctx.translate(-camX, -camY);
-  if (IMG.floor) drawTiledFloor(ctx, IMG.floor, camX, camY, VIEW_W, VIEW_H, 512, WORLD, WORLD);
-  else drawRect(ctx, 0, 0, WORLD, WORLD, "#1a100f");
+  map.drawMap(ctx, { x: camX, y: camY, w: VIEW_W, h: VIEW_H }, {
+    abyss: true,
+    abyssParallax: 0.35,
+    sprites: IMG.floor ? { floorSprite: IMG.floor, stoneFloorSprite: IMG.floor } : null,
+    elapsedSec: state.t,
+  });
   const tells = roles.getActiveTelegraphs().concat(director.getActiveTelegraphs());
   if (tells.length) drawTelegraphs(ctx, tells, spriteApi);
   for (const g of gems) if (!g.collected) drawSprite(ctx, IMG.gem, g.x, g.y, { w: 28, h: 36, anchorX: 0.5, anchorY: 0.7 });
