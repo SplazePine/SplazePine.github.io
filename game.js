@@ -2,7 +2,7 @@
 // hero, imps, shamblers, slash, gems, bolts, sigils, floor, and the 12-frame strips.
 import {
   createEngine, clamp, dist, norm,
-  clearFrame, drawTiledFloor, drawSprite, drawSpriteFrame, drawBar, drawRect,
+  clearFrame, drawTiledFloor, drawSprite, drawRect,
   drawStrokeRect, drawEllipseStroke, drawArcStroke, nameTag, loadAssets,
   createRoleController, drawTelegraphs,
   createChoreographyDirector,
@@ -14,10 +14,11 @@ import {
   createMeshGrid, resetMesh, applyHitRecoil, applySwingFollowThrough, drawDeformedSprite,
   MESH_PRESETS,
   createSceneManager, createSave, createToasts,
+  ITEM, renderDom, createDirty,
+  clipTotal, clipPos, frameAt,
 } from "./vendor/newmann.js";
 
 const VIEW_W = 960, VIEW_H = 540, WORLD = 2200, SEED = 42;
-const CARD_FW = 288, CARD_FH = 216, CARD_N = 12, CARD_PING = CARD_N * 2 - 2;
 const HEADLESS = typeof globalThis.__NEWMANN_LEGACY_CALLS__ === "object" && globalThis.__NEWMANN_LEGACY_CALLS__ !== null;
 
 const E = createEngine({
@@ -45,6 +46,7 @@ const { ctx, input, camera: cam, fx, loop } = E;
 const scenes = createSceneManager({ transition: 0, lock: 0, width: VIEW_W, height: VIEW_H });
 const save = createSave({ name: "booba-survivors" });
 const notes = createToasts({ seconds: 1.5, mode: "replace", maxQueue: 1 });
+const hudDirty = createDirty({ dirty: ["hud"] });
 
 const ART = {
   floor: "./assets/floor-stone-a.png",
@@ -66,10 +68,22 @@ const ART = {
 };
 let IMG = {};
 
+const CARD_DURS = Object.freeze([
+  5 / 60, 5 / 60, 5 / 60, 5 / 60, 5 / 60, 5 / 60,
+  5 / 60, 5 / 60, 5 / 60, 5 / 60, 5 / 60, 5 / 60,
+]);
+const CARD_TOTAL = clipTotal(CARD_DURS);
 const CARD_ART = {
   cleave: "cardCleave", gale: "cardCleave", sigil: "cardSigil", bolt: "cardBolt",
   haste: "cardHaste", heart: "cardHeart", magnet: "cardMagnet", elixir: "cardElixir",
 };
+let cardTime = 0;
+const cardPose = { pos: 0, ended: false, dir: 1, cycle: 0 };
+
+function stripFrame() {
+  const pose = clipPos(cardTime, CARD_TOTAL, "pingpong", cardPose);
+  return frameAt(pose.pos, CARD_DURS, pose.ended, pose.dir, CARD_TOTAL);
+}
 
 const weapons = createWeaponProgression({
   seed: SEED,
@@ -171,8 +185,9 @@ const slashBody = {
   },
 };
 
-let state, qa = null, touch = new Set(), cardRenders = 0;
+let state, qa = null, touch = new Set();
 let offers = [];
+let draftOpen = false;
 let nextEnemy = 0;
 let spawnIn = 2.4;
 let slashCd = 0.12;
@@ -202,10 +217,6 @@ function writeBest() {
   save.write("best", best);
   state.best = best;
 }
-function mode() {
-  if (offers.length && scenes.mode() === "pause") return "cards";
-  return scenes.mode() === "over" ? "dead" : scenes.mode();
-}
 function toast(text) {
   notes.push(text);
   E.toasts.push(text);
@@ -234,6 +245,9 @@ function reset() {
   bolts.length = 0;
   gems.length = 0;
   offers = [];
+  draftOpen = false;
+  cardTime = 0;
+  closeDraft();
   foeFlash.clear();
   grid.clear();
   prog.hydrate(prog0);
@@ -268,7 +282,7 @@ function reset() {
 function unlock() {
   if (E.audio && typeof E.audio.unlock === "function") { try { E.audio.unlock(); } catch { /* headless */ } }
 }
-function play(name) { if (E.audio && mode() === "play") { try { E.audio.play(name); } catch { /* no device */ } } }
+function play(name) { if (E.audio && scenes.mode() === "play") { try { E.audio.play(name); } catch { /* no device */ } } }
 function held(action, codes) {
   if (qa) return codes.some((c) => qa.has(c));
   if (codes.some((c) => touch.has(c))) return true;
@@ -509,23 +523,152 @@ function hurtHero(amount, dirX, dirY) {
 }
 
 function takeOffer(i) {
-  const card = offers[i];
-  if (!card || prog.pendingLevels <= 0) return;
+  if (!draftOpen) return;
+  const row = offers[i];
+  if (!row || prog.pendingLevels <= 0) return;
+  const card = row.card;
   const applied = weapons.applyPick(card, { atSec: state.t });
   if (card.targetId === "heart" || card.id === "heart") prog.health.addMaxHp(12);
   if (card.targetId === "elixir" || card.kind === "fallback" || (applied && applied.type === "fallback")) prog.heal(28);
-  const ledger = prog.draftUpgrades(3);
-  const picked = ledger[i] || ledger[0];
-  if (picked && picked.id) prog.applyUpgrade(picked.id);
+  if (row.upgradeId) prog.applyUpgrade(row.upgradeId);
   offers = [];
+  draftOpen = false;
+  closeDraft();
   if (scenes.mode() === "pause") scenes.resume();
   syncHero();
+  if (prog.pendingLevels > 0 && scenes.mode() === "play") openOffers();
 }
 
 function openOffers() {
-  if (offers.length || prog.pendingLevels <= 0) return;
-  offers = weapons.draftChoices({ count: 3 });
-  if (offers.length && scenes.mode() === "play") scenes.pause();
+  if (draftOpen || offers.length || prog.pendingLevels <= 0 || scenes.mode() !== "play") return;
+  const cards = weapons.draftChoices({ count: 3 });
+  if (!cards.length) return;
+  const ledger = prog.draftUpgrades(3);
+  const fallback = ledger[0] && ledger[0].id;
+  offers = cards.map((card, i) => ({ card, upgradeId: (ledger[i] && ledger[i].id) || fallback }));
+  draftOpen = true;
+  scenes.pause();
+  paintDraft();
+}
+
+function ensureDraftRoot() {
+  if (typeof document === "undefined") return null;
+  let root = document.getElementById("draft");
+  if (root) return root;
+  const stage = document.getElementById("stage");
+  if (!stage) return null;
+  root = document.createElement("div");
+  root.id = "draft";
+  root.hidden = true;
+  root.style.cssText = "position:absolute;left:50%;top:88px;transform:translateX(-50%);z-index:4;display:flex;gap:14px;width:min(860px,92vw);color:#f3e6c8;font:16px Georgia,serif";
+  const css = document.createElement("style");
+  css.textContent = "#draft .rec{flex:1;background:#1a0c10;border:2px solid #e8c36a;padding:16px 14px 18px;min-height:160px;display:flex;flex-direction:column;justify-content:space-between}#draft h3{position:absolute;left:0;right:0;top:-42px;margin:0;text-align:center;color:#e8c36a;font:28px Georgia,serif}#draft button{margin-top:14px;height:44px;border-radius:10px}";
+  document.head.appendChild(css);
+  stage.appendChild(root);
+  root.addEventListener("pointerdown", (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+    if (!btn || !root.contains(btn)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const raw = btn.getAttribute("data-pick");
+    if (raw == null || !draftOpen) return;
+    takeOffer(Number(raw));
+  });
+  return root;
+}
+function paintDraft() {
+  const root = ensureDraftRoot();
+  if (!root) return;
+  root.hidden = false;
+  renderDom(root, {
+    type: "panel",
+    active: "draft",
+    tabs: [{
+      id: "draft",
+      items: [ITEM.heading("LEVEL " + state.level)].concat(offers.map((row, i) => ITEM.rec(
+        row.card.name || "Offer",
+        { label: String(i + 1), data: { pick: i } },
+        row.card.deltaSummary || ""
+      ))),
+    }],
+  }, { escape: "all" });
+  cardTime = 0;
+  const recs = root.querySelectorAll(".rec");
+  for (let i = 0; i < recs.length; i++) {
+    const sheet = document.createElement("div");
+    sheet.className = "strip";
+    sheet.style.cssText = "display:block;width:204px;height:153px;margin:0 auto 10px";
+    recs[i].insertBefore(sheet, recs[i].firstChild);
+  }
+  paintStrips();
+}
+function paintStrips() {
+  const root = typeof document === "undefined" ? null : document.getElementById("draft");
+  if (!root || root.hidden) return;
+  const frame = stripFrame();
+  const boxes = root.querySelectorAll(".strip");
+  const fw = 204, fh = 153;
+  for (let i = 0; i < boxes.length; i++) {
+    const row = offers[i];
+    const key = row && (CARD_ART[row.card.targetId] || CARD_ART[row.card.id] || "cardElixir");
+    const url = key && ART[key];
+    if (!url) continue;
+    boxes[i].style.backgroundImage = "url(\"" + url + "\")";
+    boxes[i].style.backgroundRepeat = "no-repeat";
+    boxes[i].style.backgroundSize = (fw * CARD_DURS.length) + "px " + fh + "px";
+    boxes[i].style.backgroundPosition = (-frame * fw) + "px 0px";
+  }
+}
+function closeDraft() {
+  const root = typeof document === "undefined" ? null : document.getElementById("draft");
+  if (!root) return;
+  root.innerHTML = "";
+  root.hidden = true;
+}
+function ensureHudRoot() {
+  if (typeof document === "undefined") return null;
+  let root = document.getElementById("hud");
+  if (root) return root;
+  const stage = document.getElementById("stage");
+  if (!stage) return null;
+  root = document.createElement("div");
+  root.id = "hud";
+  root.style.cssText = "position:absolute;left:18px;top:16px;width:240px;z-index:3;pointer-events:none;color:#f3e6c8;font:15px Georgia,serif";
+  const css = document.createElement("style");
+  css.textContent = "#hud .bar{height:14px;background:#2a1014;margin:0 0 6px}#hud .bar b{display:block;height:100%}#hud .bar+.bar{height:8px;background:#2a2014}#hud .row{display:flex;justify-content:space-between;margin-top:2px}";
+  document.head.appendChild(css);
+  stage.appendChild(root);
+  return root;
+}
+function paintHud() {
+  const root = ensureHudRoot();
+  if (!root || !state) return;
+  const hp = state.hero.max > 0 ? Math.round(100 * state.hero.hp / state.hero.max) : 0;
+  const xp = Math.round(100 * (prog.xp.progress() || 0));
+  renderDom(root, {
+    type: "panel",
+    active: "hud",
+    tabs: [{
+      id: "hud",
+      items: [
+        ITEM.bar(hp, "#c4303a"),
+        ITEM.bar(xp, "#e8c36a"),
+        ITEM.row("LV", state.level),
+        ITEM.row("TIME", clock(state.t)),
+        ITEM.row("KILLS", state.kills),
+      ],
+    }],
+  }, { escape: "all" });
+}
+function syncHud() {
+  if (!state) return;
+  const hp = state.hero.max > 0 ? state.hero.hp + "/" + state.hero.max : "0";
+  hudDirty.watch("hp", hp, "hud");
+  hudDirty.watch("xp", String(Math.round(1000 * (prog.xp.progress() || 0))), "hud");
+  hudDirty.watch("lv", state.level, "hud");
+  hudDirty.watch("t", clock(state.t), "hud");
+  hudDirty.watch("k", state.kills, "hud");
+  if (hudDirty.consume("hud")) paintHud();
 }
 
 function step(dt) {
@@ -533,16 +676,17 @@ function step(dt) {
   scenes.step(dt);
   notes.tick(dt);
   E.toasts.tick(dt);
-  if (qa && qa.size && mode() === "title") freshRun();
-  if (mode() === "title") {
+  if (qa && qa.size && scenes.mode() === "title") freshRun();
+  if (scenes.mode() === "title") {
     if (pressed("restart") || pressed("one")) freshRun();
     return;
   }
-  if (mode() === "dead") {
+  if (scenes.mode() === "over") {
     if (pressed("restart") || pressed("one")) freshRun();
     return;
   }
-  if (mode() === "cards") {
+  if (draftOpen) {
+    cardTime += dt;
     const keys = ["one", "two", "three"];
     for (let i = 0; i < offers.length; i++) if (pressed(keys[i])) takeOffer(i);
     return;
@@ -713,26 +857,11 @@ function clock(t) {
   const s = Math.max(0, Math.floor(t));
   return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
 }
-function cardFrame() {
-  const stepN = Math.floor(cardRenders / 5) % CARD_PING;
-  return stepN < CARD_N ? stepN : CARD_PING - stepN;
-}
-function cardBoxes() {
-  const cw = 220, gap = 22, n = offers.length;
-  const total = n * cw + Math.max(0, n - 1) * gap;
-  let x = (VIEW_W - total) / 2;
-  return offers.map((card, i) => {
-    const b = { card, i, x, y: 128, w: cw, h: 300 };
-    x += cw + gap;
-    return b;
-  });
-}
 function feet(img, x, y, w, h, flip) {
   if (IMG.shadow) drawSprite(ctx, IMG.shadow, x, y + 8, { w: w * 0.7, h: 22, anchorX: 0.5, anchorY: 0.5, alpha: 0.8 });
   drawSprite(ctx, img, x, y, { w, h, anchorX: 0.5, anchorY: 0.92, flipX: !!flip });
 }
 function render() {
-  const h = state.hero;
   const shake = fx.offset();
   const camX = clamp(cam.x - VIEW_W / 2 + shake.x, 0, Math.max(0, WORLD - VIEW_W));
   const camY = clamp(cam.y - VIEW_H / 2 + shake.y, 0, Math.max(0, WORLD - VIEW_H));
@@ -780,41 +909,24 @@ function render() {
   }
   ctx.restore();
 
-  const hpRatio = h.max > 0 ? h.hp / h.max : 0;
-  const xpRatio = prog.xp.progress();
-  drawBar(ctx, 24, 20, 240, 14, hpRatio, { fill: "#c4303a", bg: "#2a1014" });
-  drawBar(ctx, 24, 40, 240, 8, xpRatio, { fill: "#e8c36a", bg: "#2a2014" });
-  nameTag(ctx, 24, 68, "LV " + state.level + "    " + state.kills + "    " + clock(state.t), "#f3e6c8", { align: "left", font: "16px Georgia, serif", lineWidth: 3 });
-
-  if (mode() !== "play") {
-    cardRenders += 1;
-    drawRect(ctx, 0, 0, VIEW_W, VIEW_H, "#14060a", mode() === "title" ? 0.42 : 0.72);
-    if (mode() === "title") {
+  if (scenes.mode() !== "play") {
+    drawRect(ctx, 0, 0, VIEW_W, VIEW_H, "#14060a", scenes.mode() === "title" ? 0.42 : 0.72);
+    if (scenes.mode() === "title") {
       if (IMG.hero) drawSprite(ctx, IMG.hero, VIEW_W / 2, 500, { w: 210, h: 300, anchorX: 0.5, anchorY: 1 });
       nameTag(ctx, VIEW_W / 2, 78, "BOOBA SURVIVORS", "#e8c36a", { font: "48px Georgia, serif", lineWidth: 6 });
       nameTag(ctx, VIEW_W / 2, 118, "WASD moves. The slash aims itself.", "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
       const bk = state.best && state.best.kills ? "Best  " + state.best.kills + " kills   " + clock(state.best.time || 0) : "Hold the stone until the blood runs out.";
       nameTag(ctx, VIEW_W / 2, 148, bk, "#c9b598", { font: "15px Georgia, serif", lineWidth: 3 });
-    } else if (mode() === "dead") {
+    } else if (scenes.mode() === "over") {
       nameTag(ctx, VIEW_W / 2, 200, "SHE BLED OUT", "#e8c36a", { font: "46px Georgia, serif", lineWidth: 6 });
       nameTag(ctx, VIEW_W / 2, 252, clock(state.t) + "    " + state.kills + " kills    level " + state.level, "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
-    } else {
-      nameTag(ctx, VIEW_W / 2, 78, "LEVEL " + state.level, "#e8c36a", { font: "28px Georgia, serif", lineWidth: 4 });
-      const frame = cardFrame();
-      for (const box of cardBoxes()) {
-        drawRect(ctx, box.x, box.y, box.w, box.h, "#1a0c10");
-        drawStrokeRect(ctx, box.x, box.y, box.w, box.h, { color: "#e8c36a", width: 2 });
-        const sheet = IMG[CARD_ART[box.card.targetId] || CARD_ART[box.card.id] || "cardElixir"];
-        if (sheet) drawSpriteFrame(ctx, sheet, frame, CARD_FW, CARD_FH, box.x + box.w / 2, box.y + 96, { w: box.w - 16, h: 148 });
-        nameTag(ctx, box.x + box.w / 2, box.y + 196, box.card.name, "#e8c36a", { font: "16px Georgia, serif", lineWidth: 3 });
-        nameTag(ctx, box.x + box.w / 2, box.y + 226, box.card.deltaSummary || "", "#f3e6c8", { font: "14px Georgia, serif", lineWidth: 3 });
-        nameTag(ctx, box.x + box.w / 2, box.y + 270, String(box.i + 1), "#f3e6c8", { font: "20px Georgia, serif", lineWidth: 3 });
-      }
     }
   }
   const line = notes.state();
-  if (line.visible && mode() === "play") nameTag(ctx, VIEW_W / 2, 92, line.text, "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
+  if (line.visible && scenes.mode() === "play") nameTag(ctx, VIEW_W / 2, 92, line.text, "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
   scenes.draw(ctx, { width: VIEW_W, height: VIEW_H });
+  if (draftOpen) paintStrips();
+  syncHud();
   syncChrome();
 }
 function syncChrome() {
@@ -822,21 +934,15 @@ function syncChrome() {
   const picks = document.getElementById("picks");
   const pad = document.getElementById("pad");
   if (begin) {
-    begin.hidden = mode() === "play" || mode() === "cards";
-    begin.textContent = mode() === "dead" ? "AGAIN" : "BEGIN";
+    begin.hidden = scenes.mode() === "play" || draftOpen;
+    begin.textContent = scenes.mode() === "over" ? "AGAIN" : "BEGIN";
   }
-  if (picks) picks.hidden = mode() !== "cards";
-  if (pad) pad.hidden = mode() !== "play";
+  if (picks) picks.hidden = true;
+  if (pad) pad.hidden = scenes.mode() !== "play";
 }
-function pointer(ev) {
+function pointer() {
   unlock();
-  const canvas = document.getElementById("c");
-  const r = canvas.getBoundingClientRect();
-  const x = ((ev.clientX - r.left) / r.width) * VIEW_W;
-  const y = ((ev.clientY - r.top) / r.height) * VIEW_H;
-  if (mode() === "title" || mode() === "dead") { freshRun(); return; }
-  if (mode() !== "cards") return;
-  for (const box of cardBoxes()) if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) takeOffer(box.i);
+  if (scenes.mode() === "title" || scenes.mode() === "over") freshRun();
 }
 
 reset();
@@ -866,7 +972,7 @@ for (const b of document.querySelectorAll("button[data-pick]")) {
   b.addEventListener("pointerdown", (ev) => {
     ev.preventDefault(); ev.stopPropagation();
     const i = Number(b.getAttribute("data-pick"));
-    if (mode() === "cards" && offers[i]) takeOffer(i);
+    if (draftOpen && offers[i]) takeOffer(i);
   });
 }
 loop.on("input", () => input.step());
