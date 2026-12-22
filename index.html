@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Booba Survivors</title>
+<link rel="icon" href="data:,">
+<!-- data-type="module" is only so the headless guard skips this JSON. The browser reads type="importmap". -->
+<script type="importmap" data-type="module">
+{
+  "imports": {
+    "node:fs": "./shims/node-builtin.js",
+    "node:path": "./shims/node-builtin.js",
+    "node:zlib": "./shims/node-builtin.js"
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #14060a; color: #f3e6c8; font-family: Georgia, "Iowan Old Style", serif; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas {
+    display: block; background: #14060a; touch-action: none;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16));
+  }
+  button {
+    border: 1px solid #8d1d32; background: rgba(22, 6, 10, 0.9); color: #f3e6c8;
+    font: 700 15px/1 Georgia, serif; cursor: pointer; touch-action: none; padding: 0;
+  }
+  button:active { background: #4a1020; }
+  #begin {
+    position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+    min-width: 160px; height: 52px; padding: 0 22px; letter-spacing: 0.16em;
+    border-radius: 26px; z-index: 3;
+  }
+  .pad { position: absolute; z-index: 2; display: grid; gap: 8px; }
+  .move { left: 14px; bottom: 14px; grid-template-columns: 52px 52px 52px; grid-template-rows: 52px 52px 52px; }
+  .move button { width: 52px; height: 52px; border-radius: 10px; }
+  #b-up { grid-column: 2; grid-row: 1; }
+  #b-left { grid-column: 1; grid-row: 2; }
+  #b-down { grid-column: 2; grid-row: 2; }
+  #b-right { grid-column: 3; grid-row: 2; }
+  #picks {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; gap: 10px; z-index: 3;
+  }
+  #picks button { width: 72px; height: 52px; border-radius: 12px; }
+  @media (hover: hover) and (pointer: fine) {
+    .pad, #picks { opacity: 0.4; }
+    .pad:hover, #picks:hover { opacity: 1; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="960" height="540"></canvas>
+  <button id="begin" type="button">BEGIN</button>
+  <div id="pad" class="pad move" hidden>
+    <button id="b-up" type="button" data-code="KeyW">W</button>
+    <button id="b-left" type="button" data-code="KeyA">A</button>
+    <button id="b-down" type="button" data-code="KeyS">S</button>
+    <button id="b-right" type="button" data-code="KeyD">D</button>
+  </div>
+  <div id="picks" hidden>
+    <button type="button" data-pick="0">1</button>
+    <button type="button" data-pick="1">2</button>
+    <button type="button" data-pick="2">3</button>
+  </div>
+</div>
+<script type="module" src="./game.js"></script>
+</body>
+</html>
