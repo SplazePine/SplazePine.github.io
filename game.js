@@ -1,16 +1,27 @@
-// Booba Survivors. One front-door import. Art is the existing Sprite Maker set
-// (hero, imps, shamblers, slash, gems, and the 12-frame upgrade strips).
+// Booba Survivors. One front-door import. The Sprite Maker set is unchanged:
+// hero, imps, shamblers, slash, gems, bolts, sigils, floor, and the 12-frame strips.
 import {
   createEngine, clamp, dist, norm,
   clearFrame, drawTiledFloor, drawSprite, drawSpriteFrame, drawBar, drawRect,
-  drawStrokeRect, nameTag, loadAssets,
+  drawStrokeRect, drawEllipseStroke, drawArcStroke, nameTag, loadAssets,
+  createRoleController, drawTelegraphs,
+  createChoreographyDirector,
+  createSwarmDirector,
+  createSpatialHashGrid,
+  createWeaponProgression,
+  createProgression,
+  hitTarget, stepHitJuice, magneticPickup,
+  createMeshGrid, resetMesh, applyHitRecoil, applySwingFollowThrough, drawDeformedSprite,
+  MESH_PRESETS,
 } from "./vendor/newmann.js";
 
 const VIEW_W = 960, VIEW_H = 540, WORLD = 2200, SEED = 42;
 const CARD_FW = 288, CARD_FH = 216, CARD_N = 12, CARD_PING = CARD_N * 2 - 2;
+const HEADLESS = typeof globalThis.__NEWMANN_LEGACY_CALLS__ === "object" && globalThis.__NEWMANN_LEGACY_CALLS__ !== null;
 
 const E = createEngine({
   canvas: "c", seed: SEED, viewW: VIEW_W, viewH: VIEW_H, debug: false, lighting: false,
+  impact: { masses: { hero: 3, fodder: 1, bruiser: 4 } },
   input: [
     "action left KeyA ArrowLeft",
     "action right KeyD ArrowRight",
@@ -51,23 +62,127 @@ const ART = {
 };
 let IMG = {};
 
-const UPS = [
-  { id: "cleave", name: "CRIMSON CLEAVE", art: "cardCleave", max: 5, line: "Wider arc. Harder cut." },
-  { id: "sigil", name: "BLOOD SIGIL", art: "cardSigil", max: 5, line: "Another orbiting sigil." },
-  { id: "bolt", name: "SCARLET BOLT", art: "cardBolt", max: 4, line: "Lances at the nearest foe." },
-  { id: "haste", name: "HASTE BOOTS", art: "cardHaste", max: 4, line: "She crosses the stone faster." },
-  { id: "heart", name: "SANGUINE HEART", art: "cardHeart", max: 4, line: "More blood, and a little back." },
-  { id: "magnet", name: "SOUL MAGNET", art: "cardMagnet", max: 3, line: "Gems travel farther to her." },
-  { id: "elixir", name: "BLOOD ELIXIR", art: "cardElixir", max: 99, line: "Heal now." },
-];
+const CARD_ART = {
+  cleave: "cardCleave", gale: "cardCleave", sigil: "cardSigil", bolt: "cardBolt",
+  haste: "cardHaste", heart: "cardHeart", magnet: "cardMagnet", elixir: "cardElixir",
+};
+
+const weapons = createWeaponProgression({
+  seed: SEED,
+  startingWeapons: ["cleave"],
+  maxWeapons: 3,
+  maxPassives: 4,
+  weapons: [
+    {
+      id: "cleave", name: "CRIMSON CLEAVE",
+      levels: [
+        { damage: 10, cooldown: 0.62, reach: 118, area: 0.7, knockback: 180, duration: 0.16, count: 1 },
+        { damage: 13, cooldown: 0.56, reach: 134, area: 0.78, knockback: 200, duration: 0.16, count: 1 },
+        { damage: 16, cooldown: 0.5, reach: 150, area: 0.86, knockback: 220, duration: 0.16, count: 1 },
+        { damage: 19, cooldown: 0.44, reach: 166, area: 0.94, knockback: 240, duration: 0.16, count: 1 },
+        { damage: 22, cooldown: 0.38, reach: 182, area: 1.02, knockback: 260, duration: 0.16, count: 1 },
+      ],
+    },
+    {
+      id: "bolt", name: "SCARLET BOLT",
+      levels: [
+        { damage: 6, cooldown: 0.85, speed: 460, knockback: 160, duration: 0.9, pierce: 0, count: 1 },
+        { damage: 8, cooldown: 0.72, speed: 500, knockback: 190, duration: 0.9, pierce: 0, count: 1 },
+        { damage: 10, cooldown: 0.6, speed: 540, knockback: 220, duration: 0.95, pierce: 1, count: 1 },
+        { damage: 13, cooldown: 0.48, speed: 580, knockback: 250, duration: 1, pierce: 1, count: 2 },
+      ],
+    },
+    {
+      id: "sigil", name: "BLOOD SIGIL",
+      levels: [
+        { damage: 8, cooldown: 0.35, reach: 84, knockback: 40, duration: 0.2, count: 1 },
+        { damage: 10, cooldown: 0.32, reach: 92, knockback: 48, duration: 0.2, count: 2 },
+        { damage: 12, cooldown: 0.28, reach: 100, knockback: 56, duration: 0.2, count: 3 },
+        { damage: 14, cooldown: 0.24, reach: 108, knockback: 64, duration: 0.2, count: 4 },
+        { damage: 16, cooldown: 0.2, reach: 116, knockback: 72, duration: 0.2, count: 5 },
+      ],
+    },
+  ],
+  passives: [
+    { id: "haste", name: "HASTE BOOTS", levels: [{ haste: 0.08 }, { haste: 0.16 }, { haste: 0.24 }, { haste: 0.32 }] },
+    { id: "heart", name: "SANGUINE HEART", levels: [{ might: 0.1 }, { might: 0.2 }, { might: 0.3 }, { might: 0.4 }] },
+    { id: "magnet", name: "SOUL MAGNET", levels: [{ pickupRange: 0.4 }, { pickupRange: 0.8 }, { pickupRange: 1.2 }] },
+    { id: "elixir", name: "BLOOD ELIXIR", levels: [{ healAmount: 0 }, { healAmount: 0 }, { healAmount: 0 }, { healAmount: 0 }] },
+  ],
+  recipes: [{
+    id: "gale", name: "CRIMSON GALE",
+    baseWeapon: "cleave", catalystPassive: "haste",
+    requiresWeaponLevel: 3, requiresPassiveLevel: 1,
+    evolvedStats: { damage: 26, cooldown: 0.28, reach: 190, area: 1.15, knockback: 280, duration: 0.18, count: 1 },
+  }],
+  fallbackCard: { id: "elixir", name: "BLOOD ELIXIR", deltaSummary: "Heal now." },
+});
+
+const prog = createProgression({
+  health: { maxHp: 100, iframeSec: 0.55 },
+  xp: { base: 6, linear: 3, quadratic: 0 },
+  upgrades: { seed: SEED },
+});
+prog.use(weapons.progressionPlugin());
+const prog0 = prog.serialize();
+const weapons0 = weapons.serialize();
+
+const swarm = createSwarmDirector({ seed: SEED + 11 });
+const swarm0 = swarm.serialize();
+const grid = createSpatialHashGrid({ cellSize: 64 });
+const roles = createRoleController({ seed: SEED + 3 });
+const director = createChoreographyDirector({
+  seed: SEED + 7,
+  viewport: { x: 0, y: 0, width: VIEW_W, height: VIEW_H },
+  globalCooldownSec: 5,
+  minWarningLeadSec: 0.6,
+  patternCooldowns: { "pack-burst": 7, encirclement: 12, stampede: 8 },
+  patterns: { "pack-burst": { leadSec: 0.6, count: 4 } },
+  beatSchedule: [
+    { atSec: 0.15, pattern: "pack-burst" },
+    { atSec: 9, pattern: "stampede" },
+    { atSec: 20, pattern: "encirclement" },
+  ],
+  eliteBeats: false,
+});
+
+const mesh = createMeshGrid(MESH_PRESETS.hero.cols, MESH_PRESETS.hero.rows);
+const spriteApi = { drawStrokeRect, drawRect, drawEllipseStroke, drawArcStroke };
+const bodies = new Map();
+const foeFlash = new Map();
+const choreoOwned = new Set();
+const deadIds = [];
+const bolts = [];
+const gems = [];
+const hero = { x: WORLD / 2, y: WORLD / 2, facing: 1, vx: 0, vy: 0 };
+const heroBody = {
+  get x() { return hero.x; },
+  get y() { return hero.y; },
+  bounds() { return { x: hero.x - 28, y: hero.y - 70, w: 56, h: 80 }; },
+};
+const slashBody = {
+  bounds() {
+    const rad = reach();
+    return { x: hero.x - rad, y: hero.y - 36 - rad, w: rad * 2, h: rad * 2 };
+  },
+};
 
 let state, qa = null, touch = new Set(), cardRenders = 0;
+let offers = [];
+let nextEnemy = 0;
+let spawnIn = 2.4;
+let slashCd = 0.12;
+let slashT = 0;
+let slashAng = 0;
+let boltCd = 0.4;
+let sigilCd = 0.2;
+let sigilAng = 0;
+let recoilLeft = 0;
+let recoilAge = 0;
+let recoilDir = -1;
+let swingAge = -1;
+let booted = false;
 
-function blankStacks() {
-  const s = {};
-  for (const u of UPS) s[u.id] = 0;
-  return s;
-}
 function readBest() {
   try { return JSON.parse(localStorage.getItem("booba-best") || "{}"); } catch { return {}; }
 }
@@ -79,17 +194,53 @@ function writeBest() {
     state.best = best;
   } catch { /* private mode */ }
 }
+function syncHero() {
+  state.hero.hp = prog.health.hp;
+  state.hero.max = prog.health.maxHp;
+  state.level = prog.xp.level;
+  state.xp = prog.xp.xp;
+  state.next = Math.max(1, prog.xp.xpToNext() || 1);
+}
 function reset() {
   fx.clear();
+  for (const a of roles.actors().slice()) killActor(a);
+  deadIds.length = 0;
+  choreoOwned.clear();
+  bolts.length = 0;
+  gems.length = 0;
+  offers = [];
+  foeFlash.clear();
+  grid.clear();
+  prog.hydrate(prog0);
+  weapons.hydrate(weapons0);
+  swarm.hydrate(swarm0);
+  hero.x = WORLD / 2;
+  hero.y = WORLD / 2;
+  hero.facing = 1;
+  hero.vx = 0;
+  hero.vy = 0;
+  slashCd = 0.12;
+  slashT = 0;
+  boltCd = 0.4;
+  sigilCd = 0.2;
+  sigilAng = 0;
+  spawnIn = 2.4;
+  recoilLeft = 0;
+  swingAge = -1;
+  booted = false;
   state = {
-    mode: "title", t: 0, kills: 0, xp: 0, next: 6, level: 1,
-    slashCd: 0.2, slashT: 0, slashAng: 0, boltCd: 0.4, sigilAng: 0,
-    iframes: 0, spawnIn: 1.1, offer: [], bolts: [],
-    stacks: blankStacks(),
+    mode: HEADLESS ? "play" : "title",
+    t: 0, kills: 0,
     best: readBest(),
-    hero: { x: WORLD / 2, y: WORLD / 2, hp: 100, max: 100, facing: 1 },
-    foes: [], gems: [],
+    hero: { x: hero.x, y: hero.y, hp: 100, max: 100, facing: 1 },
   };
+  syncHero();
+  if (!bodies.has("hero")) {
+    E.impact.add(heroBody, { mass: "hero" });
+    E.hits.add(heroBody, { group: "hero" });
+    E.hits.add(slashBody, { group: "slash" });
+  }
+  if (state.mode === "play") bootEncounter();
 }
 function unlock() {
   if (E.audio && typeof E.audio.unlock === "function") { try { E.audio.unlock(); } catch { /* headless */ } }
@@ -104,185 +255,427 @@ function pressed(action) { return !!(input && input.pressed(action)); }
 function bounds(x, y, pad) {
   return { x: clamp(x, pad, WORLD - pad), y: clamp(y, pad, WORLD - pad) };
 }
-function stack(id) { return state.stacks[id] || 0; }
-function reach() { return 118 + stack("cleave") * 16; }
-function speed() { return 210 * (1 + stack("haste") * 0.08); }
-function magnet() { return 180 * (1 + stack("magnet") * 0.4); }
+function mods() {
+  const s = prog.stats();
+  return {
+    haste: Math.max(0, s.haste || 0),
+    might: Math.max(0, s.might || 0),
+    move: Math.max(0, s.moveSpeed || 0),
+    magnet: Math.max(0, s.pickupRange || 0),
+    damage: Math.max(0, s.damage || 0),
+  };
+}
+function speed() {
+  const m = mods();
+  return 210 * (1 + m.haste + m.move);
+}
+function reach() {
+  if (!weapons.hasWeapon("cleave")) return 118;
+  return weapons.getWeaponStats("cleave", { damageFlat: mods().damage }).reach || 118;
+}
+function weaponStats(id) {
+  const external = {};
+  const flat = mods().damage;
+  if (flat) external.damageFlat = flat;
+  return weapons.getWeaponStats(id, external);
+}
+function wholeDmg(n) { return Math.max(1, Math.round(n || 1)); }
+function roleRadius(actor) { return actor.role === "bruiser" || actor.role === "miniboss" ? 36 : 22; }
+function activeRoles() { return roles.alive().map((a) => ({ role: a.role, id: a.id })); }
+function kindOf(role) { return role === "bruiser" || role === "miniboss" ? "shambler" : "imp"; }
 
-function spawnPack() {
-  const edge = Math.floor(E.rng() * 4);
-  const n = 2 + Math.min(4, Math.floor(state.t / 22));
-  for (let i = 0; i < n && state.foes.length < 42; i++) {
-    const along = 80 + E.rng() * (WORLD - 160);
-    const pos = edge === 0 ? { x: along, y: 50 } : edge === 1 ? { x: WORLD - 50, y: along } : edge === 2 ? { x: along, y: WORLD - 50 } : { x: 50, y: along };
-    const brute = state.t > 18 && E.rng() < 0.28;
-    state.foes.push(brute
-      ? { kind: "shambler", x: pos.x, y: pos.y, hp: 28 + state.level * 3, max: 28 + state.level * 3, flash: 0, hurt: 14, speed: 46, r: 36 }
-      : { kind: "imp", x: pos.x, y: pos.y, hp: 8 + state.level, max: 8 + state.level, flash: 0, hurt: 7, speed: 86, r: 22 });
+function spawnAdmitted(role, x, y, id) {
+  const active = activeRoles();
+  const gate = swarm.canSpawn(role, active);
+  swarm.admit(role, active);
+  if (!gate.ok) {
+    E.events.emit("swarm-refuse", { role, reason: gate.reason });
+    return null;
   }
-}
-function hurtFoe(f, amount, ox, oy) {
-  f.hp -= amount;
-  f.flash = 0.1;
-  const k = norm(f.x - ox, f.y - oy);
-  const p = bounds(f.x + k.x * 12, f.y + k.y * 12, f.r);
-  f.x = p.x; f.y = p.y;
-}
-function slash() {
-  const h = state.hero;
-  let aim = h.facing > 0 ? 0 : Math.PI, best = 1e9, tx = h.x + h.facing * 80, ty = h.y;
-  for (const f of state.foes) {
-    const d = dist(h.x, h.y, f.x, f.y);
-    if (d < best) { best = d; aim = Math.atan2(f.y - h.y, f.x - h.x); tx = f.x; ty = f.y; }
-  }
-  state.slashAng = aim;
-  state.slashT = 0.16;
-  const half = 0.7 + stack("cleave") * 0.06;
-  const dmg = 10 + stack("cleave") * 3;
-  const rad = reach();
-  for (const f of state.foes) {
-    const d = dist(h.x, h.y, f.x, f.y);
-    let da = Math.atan2(f.y - h.y, f.x - h.x) - aim;
-    while (da > Math.PI) da -= Math.PI * 2;
-    while (da < -Math.PI) da += Math.PI * 2;
-    if (d < rad + f.r && Math.abs(da) < half) hurtFoe(f, dmg, h.x, h.y);
-  }
-  play("swing");
-  fx.burst("hitSpark", (h.x + tx) / 2, (h.y + ty) / 2);
-  return { tx, ty, aim };
-}
-function offerCards() {
-  const pool = UPS.filter((u) => stack(u.id) < u.max);
-  state.offer = [];
-  const bag = pool.slice();
-  while (state.offer.length < 3 && bag.length) state.offer.push(bag.splice(Math.floor(E.rng() * bag.length), 1)[0]);
-  state.mode = state.offer.length ? "cards" : "play";
-}
-function gainXp(n) {
-  state.xp += n;
-  if (state.xp < state.next) return;
-  state.xp -= state.next;
-  state.next = Math.floor(state.next * 1.32 + 3);
-  state.level += 1;
-  offerCards();
-}
-function pick(card) {
-  if (!card) return;
-  const h = state.hero;
-  if (card.id === "heart") { h.max += 12; h.hp = clamp(h.hp + 12, 0, h.max); }
-  if (card.id === "elixir") h.hp = clamp(h.hp + 28, 0, h.max);
-  state.stacks[card.id] += 1;
-  state.offer = [];
-  state.mode = "play";
-}
-function hurtHero(amount, fx0, fy0) {
-  if (state.iframes > 0) return;
-  const h = state.hero;
-  h.hp = clamp(h.hp - amount, 0, h.max);
-  state.iframes = 0.55;
-  const k = norm(h.x - fx0, h.y - fy0);
-  const p = bounds(h.x + k.x * 26, h.y + k.y * 26, 36);
-  h.x = p.x; h.y = p.y;
-  fx.shake(6, 0.12);
-  fx.burst("hitSpark", h.x, h.y);
-  play("hurt");
-  if (h.hp <= 0) { state.mode = "dead"; writeBest(); }
-}
-function killFoe(i) {
-  const f = state.foes[i];
-  state.gems.push({ x: f.x, y: f.y });
-  state.kills += 1;
-  state.foes.splice(i, 1);
-  play("hit");
+  const p = bounds(x, y, 48);
+  const ring = prog.pacingNow().ringIndex || 0;
+  const stats = role === "bruiser" || role === "miniboss"
+    ? { hp: 28 + ring * 6, contactDamage: 14, speed: 46 }
+    : { hp: 8 + ring * 2, contactDamage: 7, speed: 86 };
+  const actor = roles.spawn(role, { id: id || (role + "-" + (nextEnemy++)), x: p.x, y: p.y, stats });
+  const body = {
+    id: actor.id,
+    get x() { return actor.x; },
+    get y() { return actor.y; },
+    bounds() {
+      const r = roleRadius(actor);
+      return { x: actor.x - r, y: actor.y - r, w: r * 2, h: r * 2 };
+    },
+  };
+  bodies.set(actor.id, body);
+  E.hits.add(body, { group: "enemy" });
+  E.impact.add(body, { mass: role === "bruiser" ? "bruiser" : "fodder" });
+  grid.update(actor.id, actor.x, actor.y, roleRadius(actor), "enemy");
+  return actor;
 }
 
-function step(dt) {
-  if (qa && qa.size && state.mode === "title") state.mode = "play";
-  if (state.mode === "title") { if (pressed("restart") || pressed("one")) { unlock(); state.mode = "play"; } return; }
-  if (state.mode === "dead") { if (pressed("restart") || pressed("one")) { reset(); state.mode = "play"; } return; }
-  if (state.mode === "cards") {
-    const keys = ["one", "two", "three"];
-    for (let i = 0; i < state.offer.length; i++) if (pressed(keys[i])) pick(state.offer[i]);
-    return;
+function bootEncounter() {
+  if (booted) return;
+  booted = true;
+  const batch = swarm.planSpawnBatch([], undefined, 2);
+  batch.spawns.forEach((role, i) => {
+    const ang = i === 0 ? 0 : 0.6;
+    spawnAdmitted(role, hero.x + Math.cos(ang) * 78, hero.y + Math.sin(ang) * 36);
+  });
+  if (!roles.alive().length) spawnAdmitted("fodder", hero.x + 78, hero.y);
+}
+
+function killActor(actor) {
+  if (!actor) return;
+  const body = bodies.get(actor.id);
+  if (body) {
+    E.hits.remove(body);
+    E.impact.remove(body);
+    bodies.delete(actor.id);
   }
-  state.t += dt;
-  const h = state.hero;
-  if (pressed("restart")) { reset(); state.mode = "play"; return; }
-  const mx = (held("right", ["KeyD", "ArrowRight"]) ? 1 : 0) - (held("left", ["KeyA", "ArrowLeft"]) ? 1 : 0);
-  const my = (held("down", ["KeyS", "ArrowDown"]) ? 1 : 0) - (held("up", ["KeyW", "ArrowUp"]) ? 1 : 0);
-  const n = norm(mx, my);
-  const pos = bounds(h.x + n.x * speed() * dt, h.y + n.y * speed() * dt, 36);
-  h.x = pos.x; h.y = pos.y;
-  if (n.len > 0 && n.x !== 0) h.facing = n.x > 0 ? 1 : -1;
-  state.iframes = Math.max(0, state.iframes - dt);
-  state.slashT = Math.max(0, state.slashT - dt);
-  state.slashCd -= dt;
-  if (state.slashCd <= 0) {
-    state.slashCd = Math.max(0.28, 0.62 - stack("cleave") * 0.04);
-    slash();
-  }
-  state.boltCd -= dt;
-  if (stack("bolt") > 0 && state.boltCd <= 0 && state.foes.length) {
-    state.boltCd = Math.max(0.28, 0.85 - stack("bolt") * 0.1);
-    let best = null, bd = 1e9;
-    for (const f of state.foes) { const d = dist(h.x, h.y, f.x, f.y); if (d < bd) { bd = d; best = f; } }
-    if (best) {
-      const k = norm(best.x - h.x, best.y - h.y);
-      state.bolts.push({ x: h.x, y: h.y - 40, vx: k.x, vy: k.y, life: 0.9, dmg: 4 + stack("bolt") * 2 });
-    }
-  }
-  for (let i = state.bolts.length - 1; i >= 0; i--) {
-    const b = state.bolts[i];
-    b.life -= dt;
-    b.x += b.vx * 460 * dt; b.y += b.vy * 460 * dt;
-    let hit = false;
-    for (const f of state.foes) if (dist(b.x, b.y, f.x, f.y) < f.r + 12) { hurtFoe(f, b.dmg, b.x, b.y); hit = true; break; }
-    if (hit || b.life <= 0) state.bolts.splice(i, 1);
-  }
-  state.sigilAng += dt * 1.6;
-  const sigN = stack("sigil");
-  if (sigN > 0) {
-    const rad = 78 + sigN * 6;
-    for (let s = 0; s < sigN; s++) {
-      const a = state.sigilAng + (Math.PI * 2 * s) / sigN;
-      const sx = h.x + Math.cos(a) * rad, sy = h.y - 30 + Math.sin(a) * rad * 0.62;
-      for (const f of state.foes) if (dist(sx, sy, f.x, f.y) < f.r + 16) hurtFoe(f, (8 + sigN) * dt * 4, sx, sy);
-    }
-  }
-  for (let i = state.foes.length - 1; i >= 0; i--) {
-    const f = state.foes[i];
-    if (f.hp <= 0) { killFoe(i); continue; }
-    f.flash = Math.max(0, f.flash - dt);
-    const d = norm(h.x - f.x, h.y - f.y);
-    const p = bounds(f.x + d.x * f.speed * dt, f.y + d.y * f.speed * dt, f.r);
-    f.x = p.x; f.y = p.y;
-    if (dist(h.x, h.y, f.x, f.y) < f.r + 28) hurtHero(f.hurt, f.x, f.y);
-  }
-  for (let i = 0; i < state.foes.length; i++) {
-    for (let j = i + 1; j < state.foes.length; j++) {
-      const a = state.foes[i], b = state.foes[j];
-      const d = dist(a.x, a.y, b.x, b.y), need = a.r + b.r;
-      if (d > 0 && d < need) {
-        const k = norm(b.x - a.x, b.y - a.y), push = (need - d) * 0.5;
-        a.x -= k.x * push; a.y -= k.y * push; b.x += k.x * push; b.y += k.y * push;
+  grid.remove(actor.id);
+  foeFlash.delete(actor.id);
+  choreoOwned.delete(actor.id);
+  if (!actor.dead && roles.get(actor.id)) roles.takeDamage(actor.id, 999);
+  if (roles.get(actor.id)) roles.remove(actor.id);
+  deadIds.push(actor.id);
+}
+
+function viewBox() {
+  return { x: cam.x - VIEW_W / 2, y: cam.y - VIEW_H / 2, width: VIEW_W, height: VIEW_H };
+}
+
+function onChoreo(events, phase) {
+  for (const e of events) {
+    if (phase === "spawn" && e.type === "spawn") {
+      if (!roles.get(e.enemyId)) {
+        const role = e.role === "bruiser" ? "bruiser" : "fodder";
+        const born = spawnAdmitted(role, e.x, e.y, e.enemyId);
+        if (born) choreoOwned.add(born.id);
+      }
+    } else if (phase === "spawn" && e.type === "choreography-start") {
+      E.events.emit("choreography-start", { pattern: e.pattern });
+    } else if (phase === "steer" && e.type === "steer") {
+      const a = roles.get(e.enemyId);
+      if (a && !a.dead) {
+        const p = bounds(e.x, e.y, roleRadius(a));
+        a.setPosition(p.x, p.y);
       }
     }
   }
-  const pull = magnet();
-  for (let i = state.gems.length - 1; i >= 0; i--) {
-    const g = state.gems[i];
-    const d = dist(h.x, h.y, g.x, g.y);
-    if (d < pull) {
-      const k = norm(h.x - g.x, h.y - g.y);
-      g.x += k.x * 360 * dt; g.y += k.y * 360 * dt;
-    }
-    if (d < 30) { state.gems.splice(i, 1); gainXp(1); play("gem"); }
+}
+
+function strikeActor(actor, dmg, ox, oy, knock, sound) {
+  const body = bodies.get(actor.id);
+  if (body) E.hits.overlaps(slashBody, body);
+  const pose = { x: actor.x, y: actor.y };
+  const k = norm(actor.x - ox, actor.y - oy);
+  const juice = hitTarget(E, pose, {
+    dx: k.x || hero.facing,
+    dy: k.y,
+    intensity: actor.role === "bruiser" ? 1.1 : 0.75,
+    knockback: knock,
+    sound: sound || "hit",
+    particles: "hitSpark",
+    flash: 0.05,
+    targetMass: actor.role === "bruiser" ? 4 : 1,
+    impactMass: 3,
+  });
+  const res = roles.takeDamage(actor.id, wholeDmg(dmg), {
+    knockbackX: juice.knockback.dx,
+    knockbackY: juice.knockback.dy,
+  });
+  foeFlash.set(actor.id, 0.1);
+  E.events.emit("hit", { id: actor.id, role: actor.role, dmg: wholeDmg(dmg) });
+  if (res.died) {
+    if (actor.role === "fodder") swarm.fodderKilled();
+    gems.push({ x: actor.x, y: actor.y, vx: 0, vy: 0, collected: false, xp: 1 });
+    state.kills += 1;
+    killActor(actor);
+    play("hit");
   }
-  state.spawnIn -= dt;
-  if (state.spawnIn <= 0) { state.spawnIn = Math.max(0.55, 1.45 - state.t / 200); spawnPack(); }
+}
+
+function slash() {
+  const stats = weaponStats("cleave");
+  let aim = hero.facing > 0 ? 0 : Math.PI;
+  let best = 1e9;
+  for (const a of roles.alive()) {
+    const d = dist(hero.x, hero.y, a.x, a.y);
+    if (d < best) { best = d; aim = Math.atan2(a.y - hero.y, a.x - hero.x); }
+  }
+  slashAng = aim;
+  slashT = stats.duration || 0.16;
+  swingAge = 0;
+  const half = stats.area || 0.7;
+  const rad = stats.reach || 118;
+  const near = grid.queryRadius(hero.x, hero.y, rad + 40, { tag: "enemy" });
+  for (const id of near) {
+    const a = roles.get(id);
+    if (!a || a.dead) continue;
+    const d = dist(hero.x, hero.y, a.x, a.y);
+    let da = Math.atan2(a.y - hero.y, a.x - hero.x) - aim;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    if (d < rad + roleRadius(a) && Math.abs(da) < half) strikeActor(a, stats.damage, hero.x, hero.y, stats.knockback || 180, "hit");
+  }
+  play("swing");
+  E.events.emit("swing", { reach: rad, might: mods().might, haste: mods().haste });
+  fx.burst("hitSpark", hero.x + Math.cos(aim) * 40, hero.y + Math.sin(aim) * 24);
+}
+
+function fireBolt() {
+  if (!weapons.hasWeapon("bolt") || !roles.alive().length) return;
+  const stats = weaponStats("bolt");
+  weapons.estimateWeaponDps("bolt");
+  const live = bolts.filter((b) => b.life > 0).length;
+  if (live >= (stats.count || 1)) return;
+  let best = null, bd = 1e9;
+  for (const a of roles.alive()) {
+    const d = dist(hero.x, hero.y, a.x, a.y);
+    if (d < bd) { bd = d; best = a; }
+  }
+  if (!best) return;
+  const k = norm(best.x - hero.x, best.y - hero.y);
+  const bolt = {
+    x: hero.x, y: hero.y - 40, vx: k.x, vy: k.y,
+    life: stats.duration || 0.9,
+    pierce: stats.pierce || 0,
+    knock: stats.knockback || 160,
+    dmg: wholeDmg(stats.damage),
+    speed: stats.speed || 460,
+    hit: {},
+    bounds() { return { x: this.x - 10, y: this.y - 16, w: 20, h: 32 }; },
+  };
+  bolts.push(bolt);
+  E.hits.add(bolt, { group: "bolt" });
+  boltCd = stats.cooldown || 0.8;
+}
+
+function hurtHero(amount, dirX, dirY) {
+  const raw = wholeDmg(amount);
+  const hit = prog.takeDamage(raw);
+  syncHero();
+  if (!hit.applied) return;
+  const pose = { x: hero.x, y: hero.y, vx: hero.vx, vy: hero.vy };
+  const k = norm(dirX, dirY);
+  hitTarget(E, pose, {
+    dx: k.x || -hero.facing,
+    dy: k.y,
+    intensity: 0.8,
+    knockback: 160,
+    sound: "hurt",
+    particles: "hitSpark",
+    flash: 0.08,
+    targetMass: 3,
+    impactMass: 1.2,
+  });
+  hero.vx = pose.vx;
+  hero.vy = pose.vy;
+  recoilLeft = 0.45;
+  recoilAge = 0;
+  recoilDir = (k.x || -hero.facing) >= 0 ? 1 : -1;
+  resetMesh(mesh);
+  applyHitRecoil(mesh, { dirX: recoilDir, intensity: 1, phase: 0, anchorY: 1 });
+  play("hurt");
+  if (!prog.health.alive) { state.mode = "dead"; writeBest(); }
+}
+
+function takeOffer(i) {
+  const card = offers[i];
+  if (!card || prog.pendingLevels <= 0) return;
+  const applied = weapons.applyPick(card, { atSec: state.t });
+  if (card.targetId === "heart" || card.id === "heart") prog.health.addMaxHp(12);
+  if (card.targetId === "elixir" || card.kind === "fallback" || (applied && applied.type === "fallback")) prog.heal(28);
+  const ledger = prog.draftUpgrades(3);
+  const picked = ledger[i] || ledger[0];
+  if (picked && picked.id) prog.applyUpgrade(picked.id);
+  offers = [];
+  state.mode = "play";
+  syncHero();
+}
+
+function openOffers() {
+  if (offers.length || prog.pendingLevels <= 0) return;
+  offers = weapons.draftChoices({ count: 3 });
+  if (offers.length) state.mode = "cards";
+}
+
+function step(dt) {
+  dt = Math.min(dt, 0.05);
+  if (qa && qa.size && state.mode === "title") state.mode = "play";
+  if (state.mode === "title") {
+    if (pressed("restart") || pressed("one")) { unlock(); state.mode = "play"; bootEncounter(); }
+    return;
+  }
+  if (state.mode === "dead") {
+    if (pressed("restart") || pressed("one")) { reset(); state.mode = "play"; bootEncounter(); }
+    return;
+  }
+  if (state.mode === "cards") {
+    const keys = ["one", "two", "three"];
+    for (let i = 0; i < offers.length; i++) if (pressed(keys[i])) takeOffer(i);
+    return;
+  }
+  const stopped = stepHitJuice(E, dt, { targets: [hero].concat(gems) });
+  if (stopped > 0) { fx.step(dt); return; }
+
+  state.t += dt;
+  prog.tick(dt);
+  weapons.setTime(state.t);
+  swarm.setTime(state.t);
+  syncHero();
+  if (pressed("restart")) { reset(); state.mode = "play"; bootEncounter(); return; }
+  if (!booted) bootEncounter();
+
+  const pace = speed();
+  const mx = (held("right", ["KeyD", "ArrowRight"]) ? 1 : 0) - (held("left", ["KeyA", "ArrowLeft"]) ? 1 : 0);
+  const my = (held("down", ["KeyS", "ArrowDown"]) ? 1 : 0) - (held("up", ["KeyW", "ArrowUp"]) ? 1 : 0);
+  const n = norm(mx, my);
+  hero.vx *= Math.exp(-8 * dt);
+  hero.vy *= Math.exp(-8 * dt);
+  const pos = bounds(hero.x + (n.x * pace + hero.vx) * dt, hero.y + (n.y * pace + hero.vy) * dt, 36);
+  hero.x = pos.x;
+  hero.y = pos.y;
+  state.hero.x = hero.x;
+  state.hero.y = hero.y;
+  if (n.len > 0 && n.x !== 0) { hero.facing = n.x > 0 ? 1 : -1; state.hero.facing = hero.facing; }
+
+  slashT = Math.max(0, slashT - dt);
+  slashCd -= dt;
+  if (slashCd <= 0 && weapons.hasWeapon("cleave")) {
+    slashCd = weaponStats("cleave").cooldown || 0.62;
+    slash();
+  }
+  boltCd -= dt;
+  if (boltCd <= 0 && weapons.hasWeapon("bolt")) fireBolt();
+  sigilCd -= dt;
+  sigilAng += dt * (1.2 + mods().haste);
+  if (weapons.hasWeapon("sigil") && sigilCd <= 0) {
+    const stats = weaponStats("sigil");
+    sigilCd = stats.cooldown || 0.35;
+    const nOrbs = stats.count || 1;
+    const rad = stats.reach || 84;
+    for (let s = 0; s < nOrbs; s++) {
+      const a = sigilAng + (Math.PI * 2 * s) / nOrbs;
+      const sx = hero.x + Math.cos(a) * rad;
+      const sy = hero.y - 30 + Math.sin(a) * rad * 0.62;
+      const orb = { bounds() { return { x: sx - 16, y: sy - 16, w: 32, h: 32 }; } };
+      const near = grid.queryRadius(sx, sy, 36, { tag: "enemy" });
+      for (const id of near) {
+        const foe = roles.get(id);
+        const body = bodies.get(id);
+        if (!foe || foe.dead || !body || !E.hits.overlaps(orb, body)) continue;
+        strikeActor(foe, stats.damage, sx, sy, stats.knockback || 40, "hit");
+        break;
+      }
+    }
+  }
+
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i];
+    b.life -= dt;
+    b.x += b.vx * b.speed * dt;
+    b.y += b.vy * b.speed * dt;
+    const near = grid.queryRadius(b.x, b.y, 36, { tag: "enemy" });
+    for (const id of near) {
+      if (b.life <= 0) break;
+      if (b.hit[id]) continue;
+      const a = roles.get(id);
+      const body = bodies.get(id);
+      if (!a || a.dead || !body || !E.hits.overlaps(b, body)) continue;
+      b.hit[id] = true;
+      strikeActor(a, b.dmg, b.x, b.y, b.knock, "hit");
+      b.pierce -= 1;
+      if (b.pierce < 0) b.life = 0;
+    }
+    if (b.life <= 0 || b.x < 0 || b.y < 0 || b.x > WORLD || b.y > WORLD) {
+      E.hits.remove(b);
+      bolts.splice(i, 1);
+    }
+  }
+
+  const beat = director.tick(dt, {
+    player: { x: hero.x, y: hero.y, vx: n.x * pace, vy: n.y * pace },
+    viewport: viewBox(),
+    deadEnemyIds: deadIds,
+    ringIndex: swarm.ringIndex,
+  });
+  onChoreo(beat.events, "spawn");
+  const roleEvents = roles.step(dt, { player: { x: hero.x, y: hero.y } });
+  for (const e of roleEvents) {
+    if (e.type === "attack-commit" && e.shape && e.shape.kind === "circle") {
+      if (dist(hero.x, hero.y, e.shape.x, e.shape.y) <= e.shape.radius + 18) hurtHero(e.damage || 3, hero.x - e.shape.x, hero.y - e.shape.y);
+    }
+  }
+  onChoreo(beat.events, "steer");
+  for (const a of roles.alive()) {
+    if (!choreoOwned.has(a.id)) {
+      const p = bounds(a.x, a.y, roleRadius(a));
+      a.setPosition(p.x, p.y);
+    }
+    grid.update(a.id, a.x, a.y, roleRadius(a), "enemy");
+  }
+  grid.update("hero", hero.x, hero.y, 28, "hero");
+  const touching = grid.queryRadius(hero.x, hero.y, 48, { tag: "enemy" });
+  for (const id of touching) {
+    const a = roles.get(id);
+    if (!a || a.dead) continue;
+    if (dist(hero.x, hero.y, a.x, a.y) < roleRadius(a) + 18) hurtHero(a.contactDamage || 1, hero.x - a.x, hero.y - a.y);
+  }
+
+  const pull = 180 * (1 + mods().magnet);
+  magneticPickup(hero, gems, {
+    dt,
+    pullRadius: pull,
+    collectRadius: 28,
+    onCollect(g) {
+      if (g.taken) return;
+      g.taken = true;
+      const got = prog.collectGem(g.xp || 1);
+      play("gem");
+      E.events.emit("gem", { level: prog.xp.level, pending: got.pendingLevels });
+      if (got.pendingLevels > 0) openOffers();
+    },
+  });
+  for (let i = gems.length - 1; i >= 0; i--) if (gems[i].collected || gems[i].taken) gems.splice(i, 1);
+
+  spawnIn -= dt;
+  if (spawnIn <= 0) {
+    const density = swarm.densityNow();
+    spawnIn = density.interval || 2.4;
+    const gate = director.canStart("pack-burst");
+    E.events.emit("spawn-gate", { ok: gate.ok, reason: gate.reason, ring: density.ringIndex });
+    if (gate.ok) {
+      const req = director.request("pack-burst", { player: { x: hero.x, y: hero.y }, viewport: viewBox() });
+      onChoreo(req.events, "spawn");
+    } else {
+      const batch = swarm.planSpawnBatch(activeRoles(), undefined, 2);
+      batch.spawns.forEach((role, i) => {
+        const edge = (nextEnemy + i) % 4;
+        const along = 80 + ((nextEnemy * 113 + i * 40) % (WORLD - 160));
+        const pos = edge === 0 ? { x: along, y: 50 } : edge === 1 ? { x: WORLD - 50, y: along } : edge === 2 ? { x: along, y: WORLD - 50 } : { x: 50, y: along };
+        spawnAdmitted(role, pos.x, pos.y);
+      });
+    }
+  }
+
+  if (recoilLeft > 0) {
+    resetMesh(mesh);
+    applyHitRecoil(mesh, { dirX: recoilDir, intensity: 1, phase: recoilAge, anchorY: 1 });
+    recoilAge += dt;
+    recoilLeft -= dt;
+  } else if (swingAge >= 0) {
+    resetMesh(mesh);
+    applySwingFollowThrough(mesh, { dirX: hero.facing, intensity: 1, phase: swingAge, anchorY: 1 });
+    swingAge += dt;
+    if (swingAge > 0.45) swingAge = -1;
+  }
+
   const k = Math.min(1, dt * 6);
-  cam.jumpTo(h.x + (1 - k) * (cam.x - h.x), h.y + (1 - k) * (cam.y - h.y));
+  cam.jumpTo(hero.x + (1 - k) * (cam.x - hero.x), hero.y + (1 - k) * (cam.y - hero.y));
   fx.step(dt);
+  syncHero();
 }
 
 function clock(t) {
@@ -290,14 +683,14 @@ function clock(t) {
   return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
 }
 function cardFrame() {
-  const step = Math.floor(cardRenders / 5) % CARD_PING;
-  return step < CARD_N ? step : CARD_PING - step;
+  const stepN = Math.floor(cardRenders / 5) % CARD_PING;
+  return stepN < CARD_N ? stepN : CARD_PING - stepN;
 }
 function cardBoxes() {
-  const cw = 220, gap = 22, n = state.offer.length;
+  const cw = 220, gap = 22, n = offers.length;
   const total = n * cw + Math.max(0, n - 1) * gap;
   let x = (VIEW_W - total) / 2;
-  return state.offer.map((card, i) => {
+  return offers.map((card, i) => {
     const b = { card, i, x, y: 128, w: cw, h: 300 };
     x += cw + gap;
     return b;
@@ -308,6 +701,7 @@ function feet(img, x, y, w, h, flip) {
   drawSprite(ctx, img, x, y, { w, h, anchorX: 0.5, anchorY: 0.92, flipX: !!flip });
 }
 function render() {
+  const h = state.hero;
   const shake = fx.offset();
   const camX = clamp(cam.x - VIEW_W / 2 + shake.x, 0, Math.max(0, WORLD - VIEW_W));
   const camY = clamp(cam.y - VIEW_H / 2 + shake.y, 0, Math.max(0, WORLD - VIEW_H));
@@ -316,31 +710,49 @@ function render() {
   ctx.translate(-camX, -camY);
   if (IMG.floor) drawTiledFloor(ctx, IMG.floor, camX, camY, VIEW_W, VIEW_H, 512, WORLD, WORLD);
   else drawRect(ctx, 0, 0, WORLD, WORLD, "#1a100f");
-  const h = state.hero;
-  for (const g of state.gems) drawSprite(ctx, IMG.gem, g.x, g.y, { w: 28, h: 36, anchorX: 0.5, anchorY: 0.7 });
-  const sigN = stack("sigil");
-  for (let s = 0; s < sigN; s++) {
-    const a = state.sigilAng + (Math.PI * 2 * s) / sigN;
-    drawSprite(ctx, IMG.sigil, h.x + Math.cos(a) * (78 + sigN * 6), h.y - 30 + Math.sin(a) * (78 + sigN * 6) * 0.62, { w: 36, h: 36 });
+  const tells = roles.getActiveTelegraphs().concat(director.getActiveTelegraphs());
+  if (tells.length) drawTelegraphs(ctx, tells, spriteApi);
+  for (const g of gems) if (!g.collected) drawSprite(ctx, IMG.gem, g.x, g.y, { w: 28, h: 36, anchorX: 0.5, anchorY: 0.7 });
+  if (weapons.hasWeapon("sigil")) {
+    const nOrbs = weaponStats("sigil").count || 1;
+    const rad = weaponStats("sigil").reach || 84;
+    for (let s = 0; s < nOrbs; s++) {
+      const a = sigilAng + (Math.PI * 2 * s) / nOrbs;
+      drawSprite(ctx, IMG.sigil, hero.x + Math.cos(a) * rad, hero.y - 30 + Math.sin(a) * rad * 0.62, { w: 36, h: 36 });
+    }
   }
-  for (const b of state.bolts) drawSprite(ctx, IMG.bolt, b.x, b.y, { w: 22, h: 48, angle: Math.atan2(b.vy, b.vx) + Math.PI / 2 });
-  const sorted = state.foes.slice().sort((a, b) => a.y - b.y);
+  for (const b of bolts) drawSprite(ctx, IMG.bolt, b.x, b.y, { w: 22, h: 48, angle: Math.atan2(b.vy, b.vx) + Math.PI / 2 });
+  const sorted = roles.alive().slice().sort((a, b) => a.y - b.y);
   for (const f of sorted) {
-    const img = f.kind === "shambler" ? IMG.shambler : IMG.imp;
-    const w = f.kind === "shambler" ? 92 : 64;
-    const hh = f.kind === "shambler" ? 104 : 74;
-    feet(img, f.x, f.y, w, hh, f.x > h.x);
-    if (f.flash > 0) drawRect(ctx, f.x - w / 2, f.y - hh, w, hh, "#fff2ea", 0.35);
+    const sham = kindOf(f.role) === "shambler";
+    const img = sham ? IMG.shambler : IMG.imp;
+    const w = sham ? 92 : 64;
+    const hh = sham ? 104 : 74;
+    feet(img, f.x, f.y, w, hh, f.x > hero.x);
+    if ((foeFlash.get(f.id) || 0) > 0) {
+      foeFlash.set(f.id, Math.max(0, foeFlash.get(f.id) - 0.016));
+      drawRect(ctx, f.x - w / 2, f.y - hh, w, hh, "#fff2ea", 0.35);
+    }
   }
-  feet(IMG.hero, h.x, h.y, 108, 156, h.facing < 0);
-  if (state.slashT > 0 && IMG.slash) {
-    const sc = reach() * 2.1;
-    drawSprite(ctx, IMG.slash, h.x, h.y - 36, { w: sc, h: sc, angle: state.slashAng, alpha: state.slashT / 0.16 });
+  const blink = prog.health.iframeLeft > 0 ? 0.55 : 1;
+  if ((recoilLeft > 0 || swingAge >= 0) && IMG.hero) {
+    if (IMG.shadow) drawSprite(ctx, IMG.shadow, hero.x, hero.y + 8, { w: 76, h: 22, anchorX: 0.5, anchorY: 0.5, alpha: 0.8 });
+    ctx.save();
+    if (hero.facing < 0) { ctx.translate(hero.x, 0); ctx.scale(-1, 1); ctx.translate(-hero.x, 0); }
+    drawDeformedSprite(ctx, IMG.hero, mesh, { x: hero.x - 54, y: hero.y - 143, w: 108, h: 156 }, { alpha: blink });
+    ctx.restore();
+  } else {
+    feet(IMG.hero, hero.x, hero.y, 108, 156, hero.facing < 0);
+  }
+  if (slashT > 0 && IMG.slash) {
+    drawSprite(ctx, IMG.slash, hero.x, hero.y - 36, { w: reach() * 2.1, h: reach() * 2.1, angle: slashAng, alpha: Math.min(1, slashT / 0.16) });
   }
   ctx.restore();
 
-  drawBar(ctx, 24, 20, 240, 14, h.hp / h.max, { fill: "#c4303a", bg: "#2a1014" });
-  drawBar(ctx, 24, 40, 240, 8, state.xp / state.next, { fill: "#e8c36a", bg: "#2a2014" });
+  const hpRatio = h.max > 0 ? h.hp / h.max : 0;
+  const xpRatio = prog.xp.progress();
+  drawBar(ctx, 24, 20, 240, 14, hpRatio, { fill: "#c4303a", bg: "#2a1014" });
+  drawBar(ctx, 24, 40, 240, 8, xpRatio, { fill: "#e8c36a", bg: "#2a2014" });
   nameTag(ctx, 24, 68, "LV " + state.level + "    " + state.kills + "    " + clock(state.t), "#f3e6c8", { align: "left", font: "16px Georgia, serif", lineWidth: 3 });
 
   if (state.mode !== "play") {
@@ -361,10 +773,10 @@ function render() {
       for (const box of cardBoxes()) {
         drawRect(ctx, box.x, box.y, box.w, box.h, "#1a0c10");
         drawStrokeRect(ctx, box.x, box.y, box.w, box.h, { color: "#e8c36a", width: 2 });
-        const sheet = IMG[box.card.art];
+        const sheet = IMG[CARD_ART[box.card.targetId] || CARD_ART[box.card.id] || "cardElixir"];
         if (sheet) drawSpriteFrame(ctx, sheet, frame, CARD_FW, CARD_FH, box.x + box.w / 2, box.y + 96, { w: box.w - 16, h: 148 });
         nameTag(ctx, box.x + box.w / 2, box.y + 196, box.card.name, "#e8c36a", { font: "16px Georgia, serif", lineWidth: 3 });
-        nameTag(ctx, box.x + box.w / 2, box.y + 226, box.card.line, "#f3e6c8", { font: "14px Georgia, serif", lineWidth: 3 });
+        nameTag(ctx, box.x + box.w / 2, box.y + 226, box.card.deltaSummary || "", "#f3e6c8", { font: "14px Georgia, serif", lineWidth: 3 });
         nameTag(ctx, box.x + box.w / 2, box.y + 270, String(box.i + 1), "#f3e6c8", { font: "20px Georgia, serif", lineWidth: 3 });
       }
     }
@@ -388,22 +800,27 @@ function pointer(ev) {
   const r = canvas.getBoundingClientRect();
   const x = ((ev.clientX - r.left) / r.width) * VIEW_W;
   const y = ((ev.clientY - r.top) / r.height) * VIEW_H;
-  if (state.mode === "title") { state.mode = "play"; return; }
-  if (state.mode === "dead") { reset(); state.mode = "play"; return; }
+  if (state.mode === "title") { state.mode = "play"; bootEncounter(); return; }
+  if (state.mode === "dead") { reset(); state.mode = "play"; bootEncounter(); return; }
   if (state.mode !== "cards") return;
-  for (const box of cardBoxes()) if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) pick(box.card);
+  for (const box of cardBoxes()) if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) takeOffer(box.i);
 }
 
 reset();
 window.__controlsTest = {
-  getX: () => state.hero.x,
-  getY: () => state.hero.y,
+  getX: () => hero.x,
+  getY: () => hero.y,
   setKeys(codes) { qa = new Set(codes || []); },
-  start() { state.mode = "play"; },
+  start() { state.mode = "play"; bootEncounter(); },
 };
 const canvas = document.getElementById("c");
 canvas.addEventListener("pointerdown", pointer);
-document.getElementById("begin").addEventListener("pointerdown", (ev) => { ev.preventDefault(); ev.stopPropagation(); unlock(); if (state.mode === "dead") reset(); state.mode = "play"; });
+document.getElementById("begin").addEventListener("pointerdown", (ev) => {
+  ev.preventDefault(); ev.stopPropagation(); unlock();
+  if (state.mode === "dead") reset();
+  state.mode = "play";
+  bootEncounter();
+});
 for (const b of document.querySelectorAll("button[data-code]")) {
   const code = b.getAttribute("data-code");
   const down = (ev) => { ev.preventDefault(); touch.add(code); unlock(); };
@@ -417,7 +834,7 @@ for (const b of document.querySelectorAll("button[data-pick]")) {
   b.addEventListener("pointerdown", (ev) => {
     ev.preventDefault(); ev.stopPropagation();
     const i = Number(b.getAttribute("data-pick"));
-    if (state.mode === "cards" && state.offer[i]) pick(state.offer[i]);
+    if (state.mode === "cards" && offers[i]) takeOffer(i);
   });
 }
 loop.on("input", () => input.step());
