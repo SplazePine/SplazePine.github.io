@@ -13,6 +13,7 @@ import {
   hitTarget, stepHitJuice, magneticPickup,
   createMeshGrid, resetMesh, applyHitRecoil, applySwingFollowThrough, drawDeformedSprite,
   MESH_PRESETS,
+  createSceneManager, createSave, createToasts,
 } from "./vendor/newmann.js";
 
 const VIEW_W = 960, VIEW_H = 540, WORLD = 2200, SEED = 42;
@@ -41,6 +42,9 @@ const E = createEngine({
   camera: { mode: "free", x: WORLD / 2, y: WORLD / 2, bounds: { x: 0, y: 0, w: WORLD, h: WORLD } },
 });
 const { ctx, input, camera: cam, fx, loop } = E;
+const scenes = createSceneManager({ transition: 0, lock: 0, width: VIEW_W, height: VIEW_H });
+const save = createSave({ name: "booba-survivors" });
+const notes = createToasts({ seconds: 1.5, mode: "replace", maxQueue: 1 });
 
 const ART = {
   floor: "./assets/floor-stone-a.png",
@@ -184,15 +188,36 @@ let swingAge = -1;
 let booted = false;
 
 function readBest() {
-  try { return JSON.parse(localStorage.getItem("booba-best") || "{}"); } catch { return {}; }
+  const saved = save.read("best");
+  if (saved && typeof saved === "object") return saved;
+  try {
+    const old = JSON.parse(localStorage.getItem("booba-best") || "null");
+    if (old && typeof old === "object") { save.write("best", old); return old; }
+  } catch { /* headless or private */ }
+  return {};
 }
 function writeBest() {
-  try {
-    const prev = readBest();
-    const best = { kills: Math.max(prev.kills || 0, state.kills), time: Math.max(prev.time || 0, state.t) };
-    localStorage.setItem("booba-best", JSON.stringify(best));
-    state.best = best;
-  } catch { /* private mode */ }
+  const prev = readBest();
+  const best = { kills: Math.max(prev.kills || 0, state.kills), time: Math.max(prev.time || 0, state.t) };
+  save.write("best", best);
+  state.best = best;
+}
+function mode() {
+  if (offers.length && scenes.mode() === "pause") return "cards";
+  return scenes.mode() === "over" ? "dead" : scenes.mode();
+}
+function toast(text) {
+  notes.push(text);
+  E.toasts.push(text);
+}
+function freshRun() {
+  unlock();
+  const from = scenes.mode();
+  reset();
+  if (from === "title") scenes.play("yard");
+  else if (from === "pause") scenes.resume();
+  else scenes.restart();
+  if (scenes.mode() === "play") bootEncounter();
 }
 function syncHero() {
   state.hero.hp = prog.health.hp;
@@ -229,7 +254,6 @@ function reset() {
   swingAge = -1;
   booted = false;
   state = {
-    mode: HEADLESS ? "play" : "title",
     t: 0, kills: 0,
     best: readBest(),
     hero: { x: hero.x, y: hero.y, hp: 100, max: 100, facing: 1 },
@@ -240,12 +264,11 @@ function reset() {
     E.hits.add(heroBody, { group: "hero" });
     E.hits.add(slashBody, { group: "slash" });
   }
-  if (state.mode === "play") bootEncounter();
 }
 function unlock() {
   if (E.audio && typeof E.audio.unlock === "function") { try { E.audio.unlock(); } catch { /* headless */ } }
 }
-function play(name) { if (E.audio && state.mode === "play") { try { E.audio.play(name); } catch { /* no device */ } } }
+function play(name) { if (E.audio && mode() === "play") { try { E.audio.play(name); } catch { /* no device */ } } }
 function held(action, codes) {
   if (qa) return codes.some((c) => qa.has(c));
   if (codes.some((c) => touch.has(c))) return true;
@@ -391,6 +414,7 @@ function strikeActor(actor, dmg, ox, oy, knock, sound) {
     if (actor.role === "fodder") swarm.fodderKilled();
     gems.push({ x: actor.x, y: actor.y, vx: 0, vy: 0, collected: false, xp: 1 });
     state.kills += 1;
+    toast(kindOf(actor.role) === "shambler" ? "Shambler down" : "Imp down");
     killActor(actor);
     play("hit");
   }
@@ -478,7 +502,10 @@ function hurtHero(amount, dirX, dirY) {
   resetMesh(mesh);
   applyHitRecoil(mesh, { dirX: recoilDir, intensity: 1, phase: 0, anchorY: 1 });
   play("hurt");
-  if (!prog.health.alive) { state.mode = "dead"; writeBest(); }
+  if (!prog.health.alive && (scenes.mode() === "play" || scenes.mode() === "pause")) {
+    writeBest();
+    scenes.gameOver();
+  }
 }
 
 function takeOffer(i) {
@@ -491,32 +518,36 @@ function takeOffer(i) {
   const picked = ledger[i] || ledger[0];
   if (picked && picked.id) prog.applyUpgrade(picked.id);
   offers = [];
-  state.mode = "play";
+  if (scenes.mode() === "pause") scenes.resume();
   syncHero();
 }
 
 function openOffers() {
   if (offers.length || prog.pendingLevels <= 0) return;
   offers = weapons.draftChoices({ count: 3 });
-  if (offers.length) state.mode = "cards";
+  if (offers.length && scenes.mode() === "play") scenes.pause();
 }
 
 function step(dt) {
   dt = Math.min(dt, 0.05);
-  if (qa && qa.size && state.mode === "title") state.mode = "play";
-  if (state.mode === "title") {
-    if (pressed("restart") || pressed("one")) { unlock(); state.mode = "play"; bootEncounter(); }
+  scenes.step(dt);
+  notes.tick(dt);
+  E.toasts.tick(dt);
+  if (qa && qa.size && mode() === "title") freshRun();
+  if (mode() === "title") {
+    if (pressed("restart") || pressed("one")) freshRun();
     return;
   }
-  if (state.mode === "dead") {
-    if (pressed("restart") || pressed("one")) { reset(); state.mode = "play"; bootEncounter(); }
+  if (mode() === "dead") {
+    if (pressed("restart") || pressed("one")) freshRun();
     return;
   }
-  if (state.mode === "cards") {
+  if (mode() === "cards") {
     const keys = ["one", "two", "three"];
     for (let i = 0; i < offers.length; i++) if (pressed(keys[i])) takeOffer(i);
     return;
   }
+  if (scenes.mode() !== "play") return;
   const stopped = stepHitJuice(E, dt, { targets: [hero].concat(gems) });
   if (stopped > 0) { fx.step(dt); return; }
 
@@ -525,7 +556,7 @@ function step(dt) {
   weapons.setTime(state.t);
   swarm.setTime(state.t);
   syncHero();
-  if (pressed("restart")) { reset(); state.mode = "play"; bootEncounter(); return; }
+  if (pressed("restart")) { freshRun(); return; }
   if (!booted) bootEncounter();
 
   const pace = speed();
@@ -635,7 +666,7 @@ function step(dt) {
       const got = prog.collectGem(g.xp || 1);
       play("gem");
       E.events.emit("gem", { level: prog.xp.level, pending: got.pendingLevels });
-      if (got.pendingLevels > 0) openOffers();
+      if (got.pendingLevels > 0) { toast("Level " + prog.xp.level); openOffers(); }
     },
   });
   for (let i = gems.length - 1; i >= 0; i--) if (gems[i].collected || gems[i].taken) gems.splice(i, 1);
@@ -755,16 +786,16 @@ function render() {
   drawBar(ctx, 24, 40, 240, 8, xpRatio, { fill: "#e8c36a", bg: "#2a2014" });
   nameTag(ctx, 24, 68, "LV " + state.level + "    " + state.kills + "    " + clock(state.t), "#f3e6c8", { align: "left", font: "16px Georgia, serif", lineWidth: 3 });
 
-  if (state.mode !== "play") {
+  if (mode() !== "play") {
     cardRenders += 1;
-    drawRect(ctx, 0, 0, VIEW_W, VIEW_H, "#14060a", state.mode === "title" ? 0.42 : 0.72);
-    if (state.mode === "title") {
+    drawRect(ctx, 0, 0, VIEW_W, VIEW_H, "#14060a", mode() === "title" ? 0.42 : 0.72);
+    if (mode() === "title") {
       if (IMG.hero) drawSprite(ctx, IMG.hero, VIEW_W / 2, 500, { w: 210, h: 300, anchorX: 0.5, anchorY: 1 });
       nameTag(ctx, VIEW_W / 2, 78, "BOOBA SURVIVORS", "#e8c36a", { font: "48px Georgia, serif", lineWidth: 6 });
       nameTag(ctx, VIEW_W / 2, 118, "WASD moves. The slash aims itself.", "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
       const bk = state.best && state.best.kills ? "Best  " + state.best.kills + " kills   " + clock(state.best.time || 0) : "Hold the stone until the blood runs out.";
       nameTag(ctx, VIEW_W / 2, 148, bk, "#c9b598", { font: "15px Georgia, serif", lineWidth: 3 });
-    } else if (state.mode === "dead") {
+    } else if (mode() === "dead") {
       nameTag(ctx, VIEW_W / 2, 200, "SHE BLED OUT", "#e8c36a", { font: "46px Georgia, serif", lineWidth: 6 });
       nameTag(ctx, VIEW_W / 2, 252, clock(state.t) + "    " + state.kills + " kills    level " + state.level, "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
     } else {
@@ -781,6 +812,9 @@ function render() {
       }
     }
   }
+  const line = notes.state();
+  if (line.visible && mode() === "play") nameTag(ctx, VIEW_W / 2, 92, line.text, "#f3e6c8", { font: "18px Georgia, serif", lineWidth: 3 });
+  scenes.draw(ctx, { width: VIEW_W, height: VIEW_H });
   syncChrome();
 }
 function syncChrome() {
@@ -788,11 +822,11 @@ function syncChrome() {
   const picks = document.getElementById("picks");
   const pad = document.getElementById("pad");
   if (begin) {
-    begin.hidden = state.mode === "play" || state.mode === "cards";
-    begin.textContent = state.mode === "dead" ? "AGAIN" : "BEGIN";
+    begin.hidden = mode() === "play" || mode() === "cards";
+    begin.textContent = mode() === "dead" ? "AGAIN" : "BEGIN";
   }
-  if (picks) picks.hidden = state.mode !== "cards";
-  if (pad) pad.hidden = state.mode !== "play";
+  if (picks) picks.hidden = mode() !== "cards";
+  if (pad) pad.hidden = mode() !== "play";
 }
 function pointer(ev) {
   unlock();
@@ -800,26 +834,24 @@ function pointer(ev) {
   const r = canvas.getBoundingClientRect();
   const x = ((ev.clientX - r.left) / r.width) * VIEW_W;
   const y = ((ev.clientY - r.top) / r.height) * VIEW_H;
-  if (state.mode === "title") { state.mode = "play"; bootEncounter(); return; }
-  if (state.mode === "dead") { reset(); state.mode = "play"; bootEncounter(); return; }
-  if (state.mode !== "cards") return;
+  if (mode() === "title" || mode() === "dead") { freshRun(); return; }
+  if (mode() !== "cards") return;
   for (const box of cardBoxes()) if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) takeOffer(box.i);
 }
 
 reset();
+if (HEADLESS) { scenes.play("yard"); bootEncounter(); }
 window.__controlsTest = {
   getX: () => hero.x,
   getY: () => hero.y,
   setKeys(codes) { qa = new Set(codes || []); },
-  start() { state.mode = "play"; bootEncounter(); },
+  start() { freshRun(); },
 };
 const canvas = document.getElementById("c");
 canvas.addEventListener("pointerdown", pointer);
 document.getElementById("begin").addEventListener("pointerdown", (ev) => {
   ev.preventDefault(); ev.stopPropagation(); unlock();
-  if (state.mode === "dead") reset();
-  state.mode = "play";
-  bootEncounter();
+  freshRun();
 });
 for (const b of document.querySelectorAll("button[data-code]")) {
   const code = b.getAttribute("data-code");
@@ -834,7 +866,7 @@ for (const b of document.querySelectorAll("button[data-pick]")) {
   b.addEventListener("pointerdown", (ev) => {
     ev.preventDefault(); ev.stopPropagation();
     const i = Number(b.getAttribute("data-pick"));
-    if (state.mode === "cards" && offers[i]) takeOffer(i);
+    if (mode() === "cards" && offers[i]) takeOffer(i);
   });
 }
 loop.on("input", () => input.step());
